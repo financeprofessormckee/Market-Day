@@ -54,6 +54,16 @@ check the score, then keeps only your nickname, fish, trade count, the time,
 and a scrambled ID tied to your browser (so it can show your own row). If the
 leaderboard is ever down, the game plays exactly the same.
 
+## Tests
+
+```sh
+node tests/model-tests.cjs
+```
+
+Checks the trade rules, the solver, the schedule, and every puzzle in `data/` and
+`js/boards.js`: the stored best, route and walkthrough. Needs only Node. It prints
+puzzle ids and fish counts, never a route.
+
 ## Credits
 
 Inspired by David Friedman's Arbitrage game proposal. Game design, puzzles,

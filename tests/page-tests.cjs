@@ -1,0 +1,227 @@
+'use strict';
+/* Keyboard focus and screen-reader messages, checked on the real index.html and js/ files.
+   Run with: node tests/page-tests.cjs
+   A small stand-in plays the browser, so this needs only Node. The leaderboard stays off, and no route is printed. */
+const assert = require('assert/strict');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const read = name => fs.readFileSync(path.join(__dirname, '..', name), 'utf8');
+let checks = 0;
+function ok(c, message) { checks++; assert.ok(c, message); }
+function equal(a, b, message) { checks++; assert.deepEqual(a, b, message); }
+
+/* ---------- The stand-in browser: only the parts this page uses ---------- */
+
+class El {
+  constructor(page, tag) { Object.assign(this, { page, tag, kids: [], parent: null, attrs: {}, on: {}, dataset: {}, style: { setProperty() {} } }); }
+  get children() { return this.kids.filter(k => k instanceof El); }
+  get all() { return this.children.flatMap(k => [k, ...k.all]); }
+  get path() { return this.parent ? [this, ...this.parent.path] : [this]; }
+  append(...kids) { kids.forEach(k => { if (k instanceof El) { k.remove(); k.parent = this; } this.kids.push(k); }); }
+  appendChild(kid) { this.append(kid); }
+  remove() { if (this.parent) { this.page.blur(this); this.parent.kids = this.parent.kids.filter(k => k !== this); this.parent = null; } }
+  replaceChildren(...kids) { this.children.forEach(k => k.remove()); this.kids = []; this.append(...kids); }
+  querySelector(css) { return this.all.find(n => n.className.split(' ').includes(css.slice(1))); }
+  get textContent() { return this.kids.map(k => k instanceof El ? k.textContent : k).join(''); }
+  set textContent(text) { this.replaceChildren(String(text)); }
+  setAttribute(name, value) { this.attrs[name] = String(value); }
+  getAttribute(name) { return name in this.attrs ? this.attrs[name] : null; }
+  get classList() {
+    const set = (name, on) => { this.className = this.className.split(' ').filter(c => c && c !== name).concat(on ? name : []).join(' '); };
+    return { add: name => set(name, true), remove: name => set(name, false), toggle: set };
+  }
+  addEventListener(type, fn) { (this.on[type] = this.on[type] || []).push(fn); }
+  fire(type) { (this.on[type] || []).forEach(fn => fn.call(this, {})); }
+  get shown() { return this.path.includes(this.page.root) && !this.path.some(n => n.hidden); }
+  focus() {
+    const takesFocus = /^(a|button|select|summary)$/.test(this.tag) || this.tabIndex !== undefined || this.attrs.tabindex;
+    if (takesFocus && this.shown && !this.disabled) this.page.focused = this;
+  }
+}
+for (const [prop, name] of [['id', 'id'], ['className', 'class']])
+  Object.defineProperty(El.prototype, prop, { get() { return this.attrs[name] || ''; }, set(v) { this.attrs[name] = v; } });
+for (const flag of ['hidden', 'disabled'])
+  Object.defineProperty(El.prototype, flag, { get() { return flag in this.attrs; }, set(on) { if (on) { this.attrs[flag] = ''; this.page.blur(this); } else delete this.attrs[flag]; } });
+
+function build(page, html) {
+  let at = page.root = new El(page, '#document');
+  for (const [, close, tag, attrs, text] of html.replace(/<!.*?>/g, '').matchAll(/<(\/?)(\w+)([^>]*)>|([^<]+)/g)) {
+    if (text) { at.append(text); continue; }
+    if (close) { at = at.parent; continue; }
+    const node = new El(page, tag); at.append(node);
+    for (const [, name, value] of attrs.matchAll(/([\w-]+)(?:="([^"]*)")?/g)) node.setAttribute(name, value || '');
+    if (!/^(meta|link|img|br)$/.test(tag)) at = node;
+  }
+}
+
+/* Opens the page at a moment in time. `network(url)` may throw (offline) or return a promise to wait for (slow). */
+async function visit({ at, query = '', storage = true, network = () => {} }) {
+  const page = { focused: null, network }, html = read('index.html'), timers = new Map(), saved = new Map();
+  let now = Date.parse(at), timerId = 0;
+  // A browser drops focus to <body> when the focused element is removed, hidden or disabled.
+  page.blur = node => { if (page.focused && page.focused.path.includes(node)) page.focused = null; };
+  build(page, html);
+  const $ = page.$ = id => page.root.all.find(n => n.id === id);
+
+  const urls = ['https://market.test/' + query], location = {}, listeners = new El(page, 'window');
+  let entry = 0;
+  const go = i => { entry = i; const url = new URL(urls[i]); location.href = url.href; location.search = url.search; };
+  const push = url => { urls.splice(entry + 1, urls.length, url); go(entry + 1); };
+  go(0);
+
+  const later = (fn, ms, every) => { timers.set(++timerId, { fn, due: now + ms, every }); return timerId; };
+  const settle = () => new Promise(setImmediate);
+  // Runs the page's own clock forward, firing its timers in order.
+  page.wait = async ms => {
+    for (const end = now + ms; ; ) {
+      await settle();
+      const next = Array.from(timers).filter(([, t]) => t.due <= end).sort((a, b) => a[1].due - b[1].due)[0];
+      if (!next) { now = end; return; }
+      const [id, t] = next; now = t.due;
+      if (t.every) t.due += t.every; else timers.delete(id);
+      t.fn();
+    }
+  };
+
+  const window = {
+    location, URL, URLSearchParams, navigator: {},
+    document: {
+      title: '', hidden: false, documentElement: page.root.children[0], getElementById: $, addEventListener() {},
+      createElement: tag => new El(page, tag), createElementNS: (ns, tag) => new El(page, tag),
+      querySelector: () => null, // asked only for the leaderboard's address; without one the page leaves it off
+      get activeElement() { return page.focused; }
+    },
+    Date: class extends Date { constructor(...a) { super(...(a.length ? a : [now])); } },
+    setTimeout: (fn, ms) => later(fn, ms), setInterval: (fn, ms) => later(fn, ms, ms), clearTimeout: id => timers.delete(id),
+    localStorage: storage ? { getItem: k => saved.has(k) ? saved.get(k) : null, setItem: (k, v) => saved.set(k, v) } : {},
+    fetch: async url => { await page.network(url); return { ok: true, json: async () => JSON.parse(read(url)) }; },
+    history: { pushState: (state, title, url) => push(url) },
+    addEventListener: (type, fn) => listeners.addEventListener(type, fn)
+  };
+  window.window = window.self = window;
+
+  page.press = async node => {
+    node.focus(); assert.ok(page.focused === node, 'Cannot press a control that cannot take focus');
+    node.fire('click'); await page.wait(100);
+  };
+  page.back = async () => { go(entry - 1); listeners.fire('popstate'); await page.wait(100); };
+  // Following a #fragment link adds a history entry, fires popstate and focuses the target.
+  page.skip = async () => {
+    const target = page.root.querySelector('.skip-link').getAttribute('href');
+    push(new URL(target, location.href).href); listeners.fire('popstate'); $(target.slice(1)).focus(); await page.wait(100);
+  };
+  page.day = i => $('days').children[i];
+  page.stall = ready => $('stalls').children.find(s => !s.getAttribute('aria-disabled') === ready);
+  page.at = () => page.focused ? page.focused.id : 'nowhere';
+  page.title = () => window.document.title;
+  page.said = () => $('announce').textContent;
+  page.market = () => $('puzzle-heading').textContent;
+  page.trades = () => $('log-count').textContent;
+
+  vm.createContext(window);
+  for (const [, src] of html.matchAll(/<script src="([^"]+)"/g)) vm.runInContext(read(src), window, { filename: src });
+  await page.wait(100);
+  return page;
+}
+const offline = pattern => url => { if (pattern.test(url)) throw new Error('offline'); };
+function slow(pattern) { let arrive; const wait = new Promise(r => { arrive = r; }); return { network: url => pattern.test(url) ? wait : null, arrive }; }
+
+(async () => {
+  // Wednesday in Chicago, at noon and a minute before midnight.
+  const noon = '2026-10-28T17:00:00Z', late = '2026-10-29T04:59:00Z', wednesday = 'Wednesday, Oct 28, 2026';
+  let page, link;
+
+  /* ---------- The skip link moves focus and leaves the market alone ---------- */
+
+  link = slow(/manifest/);
+  page = await visit({ at: noon, network: link.network });
+  await page.skip(); link.arrive(); await page.wait(100);
+  ok(page.$('play-area').shown && !page.$('unavailable').shown, 'Skipping before the schedule has loaded still opens today’s market');
+  equal(page.at(), 'market', 'The skip link lands on the market');
+
+  page = await visit({ at: noon, query: '?practice=mon', storage: false });
+  await page.press(page.stall(true)); await page.skip();
+  equal(page.trades(), '1', 'Skipping keeps a game that this browser cannot save');
+
+  page = await visit({ at: late });
+  await page.press(page.stall(true)); await page.wait(120000);
+  ok(page.$('new-market').shown, 'The new market is offered after midnight');
+  await page.skip();
+  equal([page.market(), page.trades()], [wednesday, '1'], 'Skipping after midnight stays in the game being played');
+
+  page = await visit({ at: noon, query: '?practice=mon' });
+  await page.press(page.day(1)); await page.skip(); await page.back();
+  equal(page.market(), 'Tuesday practice', 'Back over the skip link stays in the same market');
+  await page.back();
+  equal([page.market(), page.at()], ['Monday practice', 'puzzle-heading'], 'Back to another market opens it and moves focus there');
+
+  /* ---------- A market that cannot be opened says so ---------- */
+
+  for (const [when, options, reason] of [
+    ['the schedule does not load', { network: offline(/manifest/) }, /^This market could not be opened\. Try again/],
+    ['the month does not load', { network: offline(/2026-10/) }, /^This market could not be opened\. Try again/],
+    ['the link is to a later date', { query: '?puzzle=2026-10-30' }, /^That market has not opened yet\./],
+    ['the link is to no such practice market', { query: '?practice=noon' }, /^That practice market does not exist\./]
+  ]) {
+    page = await visit(Object.assign({ at: noon }, options));
+    ok(page.$('unavailable').shown && reason.test(page.$('unavailable-message').textContent), 'The page gives the reason when ' + when);
+    equal(page.said(), page.$('unavailable-message').textContent, 'The reason is announced when ' + when);
+    equal([page.title(), page.at()], ['Market Day · Market unavailable', 'nowhere'], 'The title says so, and focus is left alone, when ' + when);
+  }
+
+  page = await visit({ at: noon, query: '?practice=mon', network: offline(/2026-10/) });
+  await page.press(page.$('today'));
+  equal([page.at(), page.title()], ['unavailable-heading', 'Market Day · Market unavailable'], 'Choosing a market that fails moves focus to the message and renames the page');
+
+  page = await visit({ at: noon, query: '?puzzle=2026-10-30' });
+  await page.press(page.$('practice')); await page.back();
+  equal([page.market(), page.at()], [wednesday, 'puzzle-heading'], 'Back to a link that cannot open shows today’s market');
+  ok(page.$('toast').shown, 'Back to a link that cannot open shows the reason');
+  equal([page.$('toast').textContent, page.said()], Array(2).fill('That market has not opened yet.'), 'That reason is on screen and announced');
+
+  /* ---------- Rebuilding the day buttons keeps keyboard focus ---------- */
+
+  page = await visit({ at: late });
+  page.day(1).focus();
+  const before = page.focused; await page.wait(120000);
+  ok(page.focused === page.day(1) && page.focused !== before, 'Focus stays on Tuesday when the day changes');
+
+  page = await visit({ at: '2026-11-02T05:59:00Z' }); // Sunday, a minute before midnight
+  page.day(6).focus(); await page.wait(120000);
+  ok(page.day(6).disabled && page.focused === page.day(0), 'In a new week, focus moves from Sunday to the day that is open');
+
+  page = await visit({ at: late });
+  page.day(1).focus(); page.network = offline(/manifest/); await page.wait(120000);
+  equal(page.at(), 'today', 'With no schedule and every day closed, focus moves to Today');
+
+  link = slow(/manifest/);
+  page = await visit({ at: noon, network: link.network });
+  await page.press(page.$('practice')); page.day(2).focus(); link.arrive(); await page.wait(100);
+  ok(page.focused && page.focused === page.day(2), 'Focus stays on a practice day when the schedule arrives late');
+
+  link = slow(/2026-10/);
+  page = await visit({ at: noon, query: '?practice=mon', network: link.network });
+  await page.press(page.$('today')); await page.press(page.day(1));
+  ok(page.$('loading').shown && page.focused === page.day(1), 'Focus stays on the chosen day while its market loads');
+  link.arrive(); await page.wait(100);
+  equal([page.market(), page.at()], ['Tuesday, Oct 27, 2026', 'puzzle-heading'], 'Focus moves to the market once it is open');
+
+  /* ---------- Already right before these fixes: keep it that way ---------- */
+
+  page = await visit({ at: noon, query: '?practice=mon' });
+  const stall = page.stall(true).id;
+  await page.press(page.stall(true));
+  equal(page.at(), stall, 'A trade keeps focus on its stall');
+  ok(/^Gave .+ for .+\. Now carrying .+\.$/.test(page.said()), 'A trade is announced');
+  await page.press(page.stall(false));
+  ok(/^(Need|Basket full|Sold out)/.test(page.said()), 'A stall that cannot trade says why');
+  await page.press(page.$('undo'));
+  equal([page.at(), /^Undid the last trade/.test(page.said())], ['reset', true], 'Undoing the only trade moves focus to Reset and is announced');
+  await page.press(page.$('reset'));
+  equal([page.at(), page.said()], ['puzzle-heading', 'Market reset.'], 'Reset moves focus to the market and is announced');
+  await page.press(page.$('close'));
+  equal([page.at(), /^Market closed\. \d+ of \d+ fish\.$/.test(page.said())], ['result-heading', true], 'Closing moves focus to the result and is announced');
+
+  console.log(JSON.stringify({ checks, failures: 0 }, null, 2));
+})().catch(error => { console.error(error); process.exitCode = 1; });

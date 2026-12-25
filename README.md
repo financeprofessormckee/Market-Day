@@ -58,11 +58,13 @@ leaderboard is ever down, the game plays exactly the same.
 
 ```sh
 node tests/model-tests.cjs
+node tests/page-tests.cjs
 ```
 
-Checks the trade rules, the solver, the schedule, and every puzzle in `data/` and
-`js/boards.js`: the stored best, route and walkthrough. Needs only Node. It prints
-puzzle ids and fish counts, never a route.
+The first checks the trade rules, the solver, the schedule, and every puzzle in `data/` and
+`js/boards.js`: the stored best, route and walkthrough. It prints puzzle ids and fish counts,
+never a route. The second runs the page in a small stand-in browser and checks where keyboard
+focus goes and what screen readers are told. Both need only Node.
 
 ## Credits
 

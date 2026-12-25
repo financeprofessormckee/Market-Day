@@ -6,7 +6,7 @@
   var GOOD = Object.fromEntries(B.goods.map(function (g) { return [g.id, g]; }));
   var board = null, attempt = null, selected = null, manifest = null, progress = {};
   var currentDay = C.today(), view = 'today', months = new Map(), loadingToken = 0, flashTimer, announceTimer;
-  var requested = C.selection(location.search, currentDay);
+  var requested = C.selection(location.search, currentDay), shownSearch = location.search;
   var LB = window.MarketLeaderboard, apiMeta = document.querySelector('meta[name="leaderboard-api"]');
   var API = apiMeta ? apiMeta.content.trim().replace(/\/$/, '') : '', memoryToken = null;
 
@@ -86,6 +86,7 @@
   }
   function available(date) { return manifest && manifest.dates.indexOf(date) >= 0; }
   function renderDays() {
+    var focused = Array.prototype.indexOf.call($('days').children, document.activeElement);
     $('days').replaceChildren();
     var practice = view === 'practice', list = practice ? C.days : C.week(currentDay);
     list.forEach(function (id, i) {
@@ -102,6 +103,11 @@
       $('days').appendChild(b);
     });
     nav();
+    if (focused >= 0) {
+      // These are new buttons, so hand keyboard focus back: to the same day, else the latest open day, else Today.
+      var days = Array.from($('days').children), openDays = days.filter(function (b) { return !b.disabled; });
+      (days[focused].disabled ? openDays.pop() || $('today') : days[focused]).focus({ preventScroll: true });
+    }
   }
   async function fetchJSON(url) {
     var response = await fetch(url, { cache: 'no-cache' });
@@ -121,9 +127,16 @@
   function setUrl(selection, push) {
     var url = C.link(location.href, selection.kind, selection.id);
     if (push && url !== location.href) history.pushState(null, '', url);
+    shownSearch = location.search;
   }
   function hideGame() {
     ['intro', 'welcome', 'ledger', 'play-area', 'result', 'log-wrap'].forEach(function (id) { $(id).hidden = true; });
+  }
+  function showUnavailable(message, focus) {
+    $('loading').hidden = true; $('unavailable').hidden = false; $('unavailable-message').textContent = message;
+    document.title = 'Market Day · Market unavailable';
+    if (focus) { $('unavailable-heading').tabIndex = -1; $('unavailable-heading').focus(); }
+    announce(message);
   }
   async function open(selection, push, focus) {
     var token = ++loadingToken; selected = selection;
@@ -154,14 +167,12 @@
       if (focus) { $('puzzle-heading').focus(); announce('Opened ' + puzzleLabel() + '.'); }
     } catch (e) {
       if (token !== loadingToken) return;
-      board = null; attempt = null; hideGame(); $('loading').hidden = true;
-      $('unavailable').hidden = false;
-      $('unavailable-message').textContent = manifest && currentDay < manifest.first ?
+      board = null; attempt = null; hideGame();
+      showUnavailable(manifest && currentDay < manifest.first ?
         'The first daily market opens ' + C.label(manifest.first) + '. The seven practice markets are open now.' :
         manifest && selection.id > manifest.last ?
         'This market has not been posted yet. Choose an earlier date in Archive, or visit the seven practice markets.' :
-        'This market could not be opened. Try again, choose an earlier date in Archive, or visit the seven practice markets.';
-      if (focus) { $('unavailable-heading').tabIndex = -1; $('unavailable-heading').focus(); }
+        'This market could not be opened. Try again, choose an earlier date in Archive, or visit the seven practice markets.', focus);
     }
   }
   function puzzleLabel() { return selected.kind === 'practice' ? board.day + ' practice' : C.label(selected.id); }
@@ -399,8 +410,11 @@
     months.clear(); await refreshManifest(); open(selected || { kind: 'daily', id: currentDay }, false, true);
   });
   window.addEventListener('popstate', function () {
+    // The skip link lands here too, by adding #market. That is not a new market, so leave the game as it is.
+    if (location.search === shownSearch) return;
     var choice = C.selection(location.search, C.today());
-    if (choice.error) { flash(choice.error); open({ kind: 'daily', id: currentDay }, false, true); }
+    // open() hides the toast and announces the market, so the reason has to come after it.
+    if (choice.error) open({ kind: 'daily', id: currentDay }, false, true).then(function () { flash(choice.error); });
     else open(choice, false, true);
   });
   function checkDay() {
@@ -426,8 +440,8 @@
     // Do not overwrite a practice market chosen while the initial fetch was pending.
     if (loadingToken > 0) { renderDays(); return; }
     if (requested.error) {
-      $('loading').hidden = true; $('unavailable').hidden = false; $('unavailable-message').textContent = requested.error + ' Choose Today, Archive, or Practice.';
       selected = { kind: 'daily', id: currentDay }; renderDays();
+      showUnavailable(requested.error + ' Choose Today, Archive, or Practice.', false);
     } else open(requested, false, false);
   });
 })();

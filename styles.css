@@ -101,7 +101,7 @@ select { background: var(--surface); border: 1px solid var(--line); border-radiu
 .actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .market-actions { margin-top: 20px; }
 .btn { min-height: 46px; padding: 9px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); font-weight: 700; }
-.btn:disabled { background: var(--off); color: var(--muted); }
+.btn:disabled, .btn[aria-disabled="true"] { background: var(--off); color: var(--muted); }
 .primary { background: var(--ink); color: var(--bg); border-color: var(--ink); }
 .market-actions .primary { margin-left: auto; }
 .result { border: 2px solid var(--ink); }

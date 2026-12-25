@@ -336,11 +336,12 @@
       var form = el('form', 'post-form'), label = el('label', '', 'Nickname'), input = el('input'), error = el('p', 'form-error');
       input.id = 'leaderboard-name'; input.name = 'nickname'; input.autocomplete = 'nickname'; input.maxLength = 40; input.required = true;
       input.value = read('market-day:nickname') || ''; label.htmlFor = input.id;
-      error.id = 'leaderboard-name-error'; error.hidden = true;
+      error.id = 'leaderboard-name-error'; error.hidden = true; error.setAttribute('role', 'alert');
       var submit = el('button', 'btn primary', 'Post my first result'); submit.type = 'submit';
       form.append(label, input, error, submit, el('p', 'muted', 'Posts your nickname with your first result for this market. Replays never count.'));
       form.addEventListener('submit', async function (event) {
         event.preventDefault();
+        if (submit.getAttribute('aria-disabled') === 'true') return;
         var name;
         try { name = LB.nickname(input.value); }
         catch (e) {
@@ -348,17 +349,20 @@
           input.setAttribute('aria-invalid', 'true'); input.setAttribute('aria-describedby', error.id); input.focus(); return;
         }
         error.hidden = true; input.removeAttribute('aria-invalid'); input.removeAttribute('aria-describedby');
-        submit.disabled = true; status.textContent = 'Posting…';
+        // aria-disabled, not disabled, so the button keeps keyboard focus while posting.
+        submit.setAttribute('aria-disabled', 'true'); status.textContent = 'Posting…';
         try {
           var data = await leaderboardRequest('/submit', { method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(LB.payload(board, date, attempt.first.log, name, playerToken())) });
           write('market-day:nickname', name); write('market-day:posted:' + date, name);
           if (!section.isConnected) return;
+          var hadFocus = form.contains(document.activeElement);
           form.remove(); show(data);
+          if (hadFocus) { heading.tabIndex = -1; heading.focus(); }
           var you = data.you ? ' You are #' + data.you.rank + '.' : '';
           status.textContent = 'Posted as ' + name + '.' + you + ' ' + status.textContent;
           announce('Posted to the leaderboard as ' + name + '.' + you);
-        } catch (e) { submit.disabled = false; failed(e); }
+        } catch (e) { submit.removeAttribute('aria-disabled'); failed(e); }
       });
       section.append(form);
     } else section.append(el('p', '', 'Posted as ' + posted + '.'));

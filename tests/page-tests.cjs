@@ -1,7 +1,7 @@
 'use strict';
 /* Keyboard focus and screen-reader messages, checked on the real index.html and js/ files.
    Run with: node tests/page-tests.cjs
-   A small stand-in plays the browser, so this needs only Node. The leaderboard stays off, and no route is printed. */
+   A small stand-in plays the browser, so this needs only Node. The leaderboard is off, or answered by a fake; no route is printed. */
 const assert = require('assert/strict');
 const fs = require('fs');
 const path = require('path');
@@ -23,19 +23,22 @@ class El {
   remove() { if (this.parent) { this.page.blur(this); this.parent.kids = this.parent.kids.filter(k => k !== this); this.parent = null; } }
   replaceChildren(...kids) { this.children.forEach(k => k.remove()); this.kids = []; this.append(...kids); }
   querySelector(css) { return this.all.find(n => n.className.split(' ').includes(css.slice(1))); }
+  get isConnected() { return this.path.includes(this.page.root); }
+  contains(node) { return !!node && node.path.includes(this); }
   get textContent() { return this.kids.map(k => k instanceof El ? k.textContent : k).join(''); }
   set textContent(text) { this.replaceChildren(String(text)); }
   setAttribute(name, value) { this.attrs[name] = String(value); }
+  removeAttribute(name) { delete this.attrs[name]; }
   getAttribute(name) { return name in this.attrs ? this.attrs[name] : null; }
   get classList() {
     const set = (name, on) => { this.className = this.className.split(' ').filter(c => c && c !== name).concat(on ? name : []).join(' '); };
     return { add: name => set(name, true), remove: name => set(name, false), toggle: set };
   }
   addEventListener(type, fn) { (this.on[type] = this.on[type] || []).push(fn); }
-  fire(type) { (this.on[type] || []).forEach(fn => fn.call(this, {})); }
+  fire(type) { (this.on[type] || []).forEach(fn => fn.call(this, { preventDefault() {} })); }
   get shown() { return this.path.includes(this.page.root) && !this.path.some(n => n.hidden); }
   focus() {
-    const takesFocus = /^(a|button|select|summary)$/.test(this.tag) || this.tabIndex !== undefined || this.attrs.tabindex;
+    const takesFocus = /^(a|button|input|select|summary)$/.test(this.tag) || this.tabIndex !== undefined || this.attrs.tabindex;
     if (takesFocus && this.shown && !this.disabled) this.page.focused = this;
   }
 }
@@ -55,8 +58,11 @@ function build(page, html) {
   }
 }
 
-/* Opens the page at a moment in time. `network(url)` may throw (offline) or return a promise to wait for (slow). */
-async function visit({ at, query = '', storage = true, network = () => {} }) {
+const BOARD = 'https://leaderboard.test';
+
+/* Opens the page at a moment in time. `network(url)` may throw (offline) or return a promise to wait for (slow).
+   `board(path)` turns the leaderboard on and gives its replies; nothing leaves this file. */
+async function visit({ at, query = '', storage = true, network = () => {}, board }) {
   const page = { focused: null, network }, html = read('index.html'), timers = new Map(), saved = new Map();
   let now = Date.parse(at), timerId = 0;
   // A browser drops focus to <body> when the focused element is removed, hidden or disabled.
@@ -84,18 +90,20 @@ async function visit({ at, query = '', storage = true, network = () => {} }) {
     }
   };
 
-  const window = {
+  const window = { crypto: require('crypto').webcrypto,
     location, URL, URLSearchParams, navigator: {},
     document: {
       title: '', hidden: false, documentElement: page.root.children[0], getElementById: $, addEventListener() {},
       createElement: tag => new El(page, tag), createElementNS: (ns, tag) => new El(page, tag),
-      querySelector: () => null, // asked only for the leaderboard's address; without one the page leaves it off
+      querySelector: () => board ? { content: BOARD } : null, // asked only for the leaderboard's address; without one the page leaves it off
       get activeElement() { return page.focused; }
     },
     Date: class extends Date { constructor(...a) { super(...(a.length ? a : [now])); } },
     setTimeout: (fn, ms) => later(fn, ms), setInterval: (fn, ms) => later(fn, ms, ms), clearTimeout: id => timers.delete(id),
     localStorage: storage ? { getItem: k => saved.has(k) ? saved.get(k) : null, setItem: (k, v) => saved.set(k, v) } : {},
-    fetch: async url => { await page.network(url); return { ok: true, json: async () => JSON.parse(read(url)) }; },
+    fetch: async url => {
+      if (url.startsWith(BOARD)) return board(url.slice(BOARD.length));
+      await page.network(url); return { ok: true, json: async () => JSON.parse(read(url)) }; },
     history: { pushState: (state, title, url) => push(url) },
     addEventListener: (type, fn) => listeners.addEventListener(type, fn)
   };
@@ -206,6 +214,27 @@ function slow(pattern) { let arrive; const wait = new Promise(r => { arrive = r;
   ok(page.$('loading').shown && page.focused === page.day(1), 'Focus stays on the chosen day while its market loads');
   link.arrive(); await page.wait(100);
   equal([page.market(), page.at()], ['Tuesday, Oct 27, 2026', 'puzzle-heading'], 'Focus moves to the market once it is open');
+
+  /* ---------- The leaderboard form, with faked replies ---------- */
+
+  const reply = (ok, data) => ({ ok, json: async () => data });
+  const standings = { date: '2026-10-28', count: 1, entries: [], you: { rank: 1 } };
+  let answer, posts = 0;
+  page = await visit({ at: noon, board: path => {
+    if (path !== '/submit') return reply(true, { ...standings, count: 0 });
+    posts++; return new Promise(r => { answer = r; });
+  } });
+  await page.press(page.$('close'));
+  const form = page.root.all.find(n => n.className === 'post-form'), post = form.querySelector('.primary'), nickname = page.$('leaderboard-name');
+  nickname.value = '<>'; nickname.focus(); form.fire('submit'); await page.wait(100);
+  const problem = page.$('leaderboard-name-error');
+  ok(problem.shown && problem.getAttribute('role') === 'alert' && posts === 0, 'A nickname that breaks the rules is announced and not posted');
+  nickname.value = 'Tester'; post.focus(); form.fire('submit'); await page.wait(100); form.fire('submit'); await page.wait(100);
+  ok(posts === 1 && page.focused === post, 'While posting, focus stays on the button and a second press is ignored');
+  answer(reply(false, { error: 'Try again.' })); await page.wait(100);
+  ok(page.focused === post && !post.getAttribute('aria-disabled'), 'After a failed post, focus is still on the button, ready to try again');
+  form.fire('submit'); await page.wait(100); answer(reply(true, standings)); await page.wait(100);
+  equal([posts, form.isConnected, page.at()], [2, false, 'leaderboard-heading'], 'After posting, focus moves to the Leaderboard heading');
 
   /* ---------- Already right before these fixes: keep it that way ---------- */
 

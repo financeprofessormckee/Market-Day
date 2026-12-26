@@ -86,27 +86,29 @@
   }
   function available(date) { return manifest && manifest.dates.indexOf(date) >= 0; }
   function renderDays() {
-    var focused = Array.prototype.indexOf.call($('days').children, document.activeElement);
+    var focused = Array.from($('days').children).find(function (b) { return b === document.activeElement; });
     $('days').replaceChildren();
     var practice = view === 'practice', list = practice ? C.days : C.week(currentDay);
     list.forEach(function (id, i) {
       var short = B.boards[i].short;
       var b = button('', '', function () { open({ kind: practice ? 'practice' : 'daily', id: id }, true, true); });
+      b.dataset.day = id;
       b.append(el('span', '', short), el('span', 'day-number', practice ? B.boards[i].difficulty.split(' ')[0] : String(Number(id.slice(-2)))),
         el('span', 'day-status', status(practice ? 'practice' : 'daily', id) || '\u00a0'));
       if (practice) b.querySelector('.day-number').hidden = true;
       var future = !practice && id > currentDay;
       b.disabled = !practice && (future || !available(id));
       b.setAttribute('aria-description', (practice ? B.boards[i].day + ' practice, ' + B.boards[i].difficulty : C.label(id)) +
-        (future ? ', opens later' : !practice && !available(id) ? ', unavailable' : statusLabel(practice ? 'practice' : 'daily', id)));
+        (!practice && !available(id) ? ', unavailable' : future ? ', opens later' : statusLabel(practice ? 'practice' : 'daily', id)));
       if (selected && selected.id === id && selected.kind === (practice ? 'practice' : 'daily')) b.setAttribute('aria-current', 'true');
       $('days').appendChild(b);
     });
     nav();
-    if (focused >= 0) {
+    if (focused) {
       // These are new buttons, so hand keyboard focus back: to the same day, else the latest open day, else Today.
       var days = Array.from($('days').children), openDays = days.filter(function (b) { return !b.disabled; });
-      (days[focused].disabled ? openDays.pop() || $('today') : days[focused]).focus({ preventScroll: true });
+      var same = openDays.find(function (b) { return b.dataset.day === focused.dataset.day; });
+      (same || openDays.pop() || $('today')).focus({ preventScroll: true });
     }
   }
   async function fetchJSON(url) {
@@ -141,6 +143,7 @@
   async function open(selection, push, focus) {
     var token = ++loadingToken; selected = selection;
     view = selection.kind === 'practice' ? 'practice' : selection.id === currentDay ? 'today' : 'archive';
+    if (view === 'today') $('new-market').hidden = true;
     board = null; attempt = null; hideGame(); $('archive-picker').hidden = true;
     $('unavailable').hidden = true; $('loading').hidden = false; $('toast').hidden = true;
     renderDays(); setUrl(selection, push);
@@ -411,7 +414,10 @@
   function practice() { open({ kind: 'practice', id: 'mon' }, true, true); }
   $('practice').addEventListener('click', practice); $('choose-practice').addEventListener('click', practice);
   $('retry').addEventListener('click', async function () {
-    months.clear(); await refreshManifest(); open(selected || { kind: 'daily', id: currentDay }, false, true);
+    var token = loadingToken;
+    months.clear(); await refreshManifest();
+    if (token !== loadingToken) { renderDays(); return; }
+    open(selected || { kind: 'daily', id: currentDay }, false, true);
   });
   window.addEventListener('popstate', function () {
     // The skip link lands here too, by adding #market. That is not a new market, so leave the game as it is.
@@ -421,23 +427,44 @@
     if (choice.error) open({ kind: 'daily', id: currentDay }, false, true).then(function () { flash(choice.error); });
     else open(choice, false, true);
   });
-  function checkDay() {
-    var now = C.today();
-    if (now !== currentDay) {
-      currentDay = now; $('new-market').hidden = false; refreshManifest().then(renderDays);
+  var retryDay = false;
+  async function checkDay() {
+    var now = C.today(), changed = now !== currentDay;
+    if (!changed && !retryDay) return;
+    retryDay = false;
+    if (changed) {
+      currentDay = now;
+      if (document.activeElement === $('new-market')) $('today').focus({ preventScroll: true });
+      $('new-market').hidden = true;
+      renderDays();
+    }
+    var confirmed = await refreshManifest();
+    if (now !== currentDay) return;
+    // Retry a failed rollover once on the next check, without polling indefinitely.
+    retryDay = changed && !confirmed;
+    renderDays();
+    if (confirmed && available(now) && !(selected && selected.kind === 'daily' && selected.id === now)) {
+      $('new-market').hidden = false;
       announce('A new market is open. Your current game is kept.');
     }
   }
   setInterval(checkDay, 30000);
   document.addEventListener('visibilitychange', function () { if (!document.hidden) checkDay(); });
   $('new-market').addEventListener('click', function () { $('new-market').hidden = true; open({ kind: 'daily', id: currentDay }, true, true); });
+  var manifestRequest = 0;
   async function refreshManifest() {
+    var request = ++manifestRequest;
     try {
       var data = await fetchJSON('data/manifest.json');
-      if (data.schema !== 1 || !Array.isArray(data.dates) || !data.dates.every(C.valid) ||
-          !Array.isArray(data.months) || !data.months.every(function (m) { return /^\d{4}-\d{2}$/.test(m); })) throw new Error('Invalid schedule');
+      if (data.schema !== 1 || !Array.isArray(data.dates) || !data.dates.length || !data.dates.every(C.valid) ||
+          data.first !== data.dates[0] || data.last !== data.dates[data.dates.length - 1] ||
+          !Array.isArray(data.months) || !data.dates.every(function (date, i) { return (!i || date > data.dates[i - 1]) &&
+            data.months.includes(date.slice(0, 7)); }) ||
+          !data.months.every(function (m) { return /^\d{4}-\d{2}$/.test(m); })) throw new Error('Invalid schedule');
+      if (request !== manifestRequest) return false;
       manifest = data;
-    } catch (e) { manifest = null; }
+      return true;
+    } catch (e) { return false; }
   }
   renderDays();
   refreshManifest().then(function () {

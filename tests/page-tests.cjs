@@ -93,7 +93,7 @@ async function visit({ at, query = '', storage = true, network = () => {}, board
   const window = { crypto: require('crypto').webcrypto,
     location, URL, URLSearchParams, navigator: {},
     document: {
-      title: '', hidden: false, documentElement: page.root.children[0], getElementById: $, addEventListener() {},
+      title: '', hidden: false, documentElement: page.root.children[0], getElementById: $, addEventListener: (type, fn) => listeners.addEventListener(type, fn),
       createElement: tag => new El(page, tag), createElementNS: (ns, tag) => new El(page, tag),
       querySelector: () => board ? { content: BOARD } : null, // asked only for the leaderboard's address; without one the page leaves it off
       get activeElement() { return page.focused; }
@@ -103,7 +103,8 @@ async function visit({ at, query = '', storage = true, network = () => {}, board
     localStorage: storage ? { getItem: k => saved.has(k) ? saved.get(k) : null, setItem: (k, v) => saved.set(k, v) } : {},
     fetch: async url => {
       if (url.startsWith(BOARD)) return board(url.slice(BOARD.length));
-      await page.network(url); return { ok: true, json: async () => JSON.parse(read(url)) }; },
+      const reply = await page.network(url);
+      return { ok: true, json: async () => reply && reply.fixture || JSON.parse(read(url)) }; },
     history: { pushState: (state, title, url) => push(url) },
     addEventListener: (type, fn) => listeners.addEventListener(type, fn)
   };
@@ -112,6 +113,11 @@ async function visit({ at, query = '', storage = true, network = () => {}, board
   page.press = async node => {
     node.focus(); assert.ok(page.focused === node, 'Cannot press a control that cannot take focus');
     node.fire('click'); await page.wait(100);
+  };
+  page.resume = async at => {
+    const delta = Date.parse(at) - now;
+    timers.forEach(t => { t.due += delta; });
+    now += delta; listeners.fire('visibilitychange'); await page.wait(100);
   };
   page.back = async () => { go(entry - 1); listeners.fire('popstate'); await page.wait(100); };
   // Following a #fragment link adds a history entry, fires popstate and focuses the target.
@@ -200,8 +206,79 @@ function slow(pattern) { let arrive; const wait = new Promise(r => { arrive = r;
   ok(page.day(6).disabled && page.focused === page.day(0), 'In a new week, focus moves from Sunday to the day that is open');
 
   page = await visit({ at: late });
-  page.day(1).focus(); page.network = offline(/manifest/); await page.wait(120000);
-  equal(page.at(), 'today', 'With no schedule and every day closed, focus moves to Today');
+  page.day(1).focus(); page.network = offline(/manifest/); await page.wait(60100);
+  ok(page.focused === page.day(1) && !page.day(3).disabled, 'Failed refresh preserves schedule and focus');
+  ok(!page.$('new-market').shown && !/new market/i.test(page.said()), 'Failed refresh makes no announcement');
+  page.network = () => {}; await page.wait(30100);
+  ok(page.$('new-market').shown && /new market/i.test(page.said()), 'A successful retry confirms availability');
+
+  page = await visit({ at: late });
+  const schedule = JSON.parse(read('data/manifest.json'));
+  page.network = () => ({ fixture: { ...schedule, dates: [] } });
+  page.day(2).focus(); await page.wait(60100);
+  ok(page.focused === page.day(2) && !page.$('new-market').shown, 'Malformed refresh preserves focus without an offer');
+
+  // An old response must not overwrite a newer week or announce a stale date.
+  page = await visit({ at: late });
+  link = slow(/manifest/);
+  page.network = async url => {
+    await link.network(url);
+    return { fixture: { ...schedule, dates: [schedule.first], last: schedule.first } };
+  };
+  await page.wait(60100); page.network = () => {};
+  await page.resume('2026-11-02T18:00:00Z');
+  await page.press(page.$('today')); link.arrive(); await page.wait(100);
+  await page.press(page.$('archive'));
+  ok(!page.day(0).disabled && !page.$('new-market').shown, 'Newest schedule wins');
+
+  // Last published Sunday ends at Chicago midnight. No puzzle fetch or reopening.
+  const end = '2027-04-05T04:59:30Z';
+  page = await visit({ at: end, storage: false });
+  await page.press(page.stall(true));
+  const heading = page.$('puzzle-heading'), requests = [];
+  page.network = url => requests.push(url);
+  page.day(6).focus(); await page.wait(29799);
+  ok(!page.day(6).disabled && !page.$('new-market').shown, 'Sunday remains available just before midnight');
+  await page.wait(101);
+  equal(requests, ['data/manifest.json'], 'Only the schedule is refreshed');
+  ok(!page.$('new-market').shown && !/new market/i.test(page.said()), 'No offer beyond the schedule');
+  ok(page.$('days').children.every(b => b.disabled && /unavailable/.test(b.getAttribute('aria-description'))),
+    'Unpublished dates do not promise to open');
+  equal(page.at(), 'today', 'No open date in the new week');
+  ok(heading === page.$('puzzle-heading') && page.trades() === '1', 'Unsaved game is untouched');
+  await page.press(page.$('today'));
+  ok(/not been posted/.test(page.said()), 'Today explains the gap');
+  await page.press(page.$('retry'));
+  ok(/not been posted/.test(page.said()) && !page.$('new-market').shown, 'Retry respects the boundary');
+
+  page = await visit({ at: noon, network: offline(/manifest/) });
+  page.network = () => {};
+  await page.press(page.$('retry'));
+  equal(page.market(), wednesday, 'Retry recovers from an initial failure');
+
+  page = await visit({ at: noon, network: offline(/manifest/) });
+  link = slow(/manifest/); page.network = link.network;
+  await page.press(page.$('retry')); await page.press(page.$('practice'));
+  await page.press(page.stall(true));
+  const practiceHeading = page.$('puzzle-heading');
+  link.arrive(); await page.wait(100);
+  ok(practiceHeading === page.$('puzzle-heading') && page.trades() === '1', 'Late retry cannot reopen a game');
+
+  // Resume next Thursday. Tuesday's old column now belongs to a different date.
+  page = await visit({ at: noon });
+  page.day(1).focus(); await page.resume('2026-11-05T18:00:00Z');
+  ok(page.focused === page.day(3), 'A missing date falls back to the latest open date');
+  await page.press(page.$('today'));
+  ok(!page.$('new-market').shown, 'Opening today dismisses the offer');
+
+  page = await visit({ at: late });
+  link = slow(/manifest/); page.network = link.network;
+  await page.wait(60100);
+  ok(!page.$('new-market').shown, 'Wait for confirmation before announcing');
+  await page.press(page.$('today')); link.arrive(); await page.wait(100);
+  ok(!page.$('new-market').shown && !/new market/i.test(page.said()), 'No redundant offer after choosing today');
+
+
 
   link = slow(/manifest/);
   page = await visit({ at: noon, network: link.network });

@@ -2,11 +2,12 @@
 (function () {
   'use strict';
   var B = window.BarterBoards, M = window.BarterModel, C = window.MarketCalendar, S = window.MarketSession;
+  var lessons = window.MarketLadder;
   var $ = function (id) { return document.getElementById(id); };
   var GOOD = Object.fromEntries(B.goods.map(function (g) { return [g.id, g]; }));
   var board = null, attempt = null, selected = null, manifest = null, progress = {};
   var currentDay = C.today(), view = 'today', months = new Map(), loadingToken = 0, flashTimer, announceTimer;
-  var requested = C.selection(location.search, currentDay), shownSearch = location.search;
+  var requested = C.selection(location.search, currentDay, lessons), shownSearch = location.search;
   var LB = window.MarketLeaderboard, apiMeta = document.querySelector('meta[name="leaderboard-api"]');
   var API = apiMeta ? apiMeta.content.trim().replace(/\/$/, '') : '', memoryToken = null;
 
@@ -48,8 +49,14 @@
     catch (e) { storageNotice('Progress cannot be saved in this browser. Keep this page open to continue your game.'); }
   }
   function parse(text) { return text ? JSON.parse(text) : null; }
-  try { progress = parse(read('market-day:progress')) || {}; if (typeof progress !== 'object' || Array.isArray(progress)) progress = {}; }
-  catch (e) { progress = {}; }
+  function readProgress() {
+    try {
+      var stored = parse(read('market-day:progress'));
+      if (stored && typeof stored === 'object' && !Array.isArray(stored)) return stored;
+    } catch (e) { /* Keep in-memory marks if storage is unreadable. */ }
+    return progress;
+  }
+  progress = readProgress();
   var theme = read('market-day:theme');
   if (['light', 'dark', 'system'].indexOf(theme) < 0) theme = 'system';
   function applyTheme(value) {
@@ -68,6 +75,8 @@
   function save() {
     if (!board || !attempt) return;
     write(storageKey(), JSON.stringify(S.pack(board, attempt)));
+    // A second tab may have finished another lesson since this page opened.
+    progress = readProgress();
     var key = progressKey(selected.kind, selected.id), old = progress[key] || {};
     progress[key] = { completed: !!attempt.first, perfect: !!old.perfect || (attempt.closed && M.score(board, attempt.state).perfect), started: attempt.state.log.length > 0 };
     write('market-day:progress', JSON.stringify(progress)); renderDays();
@@ -85,7 +94,31 @@
     $('archive').setAttribute('aria-expanded', String(!$('archive-picker').hidden));
   }
   function available(date) { return manifest && manifest.dates.indexOf(date) >= 0; }
+  // Keep the buttons in place when a late calendar request or a trade refreshes progress.
+  var lessonButtons = lessons.map(function (lesson, i) {
+    if (!i || lesson.group !== lessons[i - 1].group) $('lesson-list').append(el('h3', '', lesson.group));
+    var b = button('', 'lesson', function () { open({ kind: 'practice', id: lesson.id }, true, true); });
+    b.id = lesson.id;
+    b.append(el('span', 'lesson-number', i + 1), el('span', '', lesson.title), el('span', 'lesson-status'));
+    $('lesson-list').append(b);
+    return b;
+  });
+  function renderLadder() {
+    $('ladder').hidden = view !== 'practice';
+    if ($('ladder').hidden) return;
+    var done = 0;
+    lessons.forEach(function (lesson, i) {
+      var b = lessonButtons[i], mark = status('practice', lesson.id);
+      if (mark === '★' || mark === '✓') done++;
+      b.querySelector('.lesson-status').textContent = mark;
+      b.setAttribute('aria-label', 'Lesson ' + (i + 1) + ' ' + lesson.title + statusLabel('practice', lesson.id));
+      if (selected && selected.id === lesson.id) b.setAttribute('aria-current', 'true');
+      else b.removeAttribute('aria-current');
+    });
+    $('ladder-count').textContent = done + ' of ' + lessons.length + ' completed';
+  }
   function renderDays() {
+    renderLadder();
     var focused = Array.from($('days').children).find(function (b) { return b === document.activeElement; });
     $('days').replaceChildren();
     var practice = view === 'practice', list = practice ? C.days : C.week(currentDay);
@@ -144,12 +177,13 @@
     var token = ++loadingToken; selected = selection;
     view = selection.kind === 'practice' ? 'practice' : selection.id === currentDay ? 'today' : 'archive';
     if (view === 'today') $('new-market').hidden = true;
+    $('ladder').open = false;
     board = null; attempt = null; hideGame(); $('archive-picker').hidden = true;
     $('unavailable').hidden = true; $('loading').hidden = false; $('toast').hidden = true;
     renderDays(); setUrl(selection, push);
     try {
       var next;
-      if (selection.kind === 'practice') next = B.board(selection.id);
+      if (selection.kind === 'practice') next = lessons.find(function (b) { return b.id === selection.id; }) || B.board(selection.id);
       else {
         if (!C.valid(selection.id) || selection.id > currentDay || !available(selection.id)) throw new Error('This date is not in the published schedule.');
         next = (await loadMonth(selection.id.slice(0, 7))).find(function (b) { return b.date === selection.id; });
@@ -178,10 +212,18 @@
         'This market could not be opened. Try again, choose an earlier date in Archive, or visit the seven practice markets.', focus);
     }
   }
-  function puzzleLabel() { return selected.kind === 'practice' ? board.day + ' practice' : C.label(selected.id); }
+  function lessonIndex() {
+    return selected.kind === 'practice' ? lessons.findIndex(function (b) { return b.id === selected.id; }) : -1;
+  }
+  function puzzleLabel() {
+    var i = lessonIndex();
+    if (i >= 0) return 'Lesson ' + (i + 1) + ' · ' + board.title;
+    return selected.kind === 'practice' ? board.day + ' practice' : C.label(selected.id);
+  }
   function renderIntro() {
     $('intro').replaceChildren();
-    $('intro').append(el('p', 'eyebrow', selected.kind === 'practice' ? 'Practice market · ' + board.difficulty : 'Daily market · ' + board.difficulty));
+    var mode = selected.kind === 'practice' ? 'Practice market' : 'Daily market';
+    $('intro').append(el('p', 'eyebrow', lessonIndex() >= 0 ? 'Practice ladder · ' + board.group : mode + ' · ' + board.difficulty));
     var heading = el('h2', '', puzzleLabel()); heading.id = 'puzzle-heading'; heading.tabIndex = -1;
     $('intro').append(heading, el('p', 'goal', 'Start with ' + board.start.fish + ' fish. Bring home the best possible haul.'),
       el('p', 'note', board.note || 'Fixed offers, whole lots, limited stock. Look for the profitable route.'));
@@ -283,8 +325,26 @@
     result.append(actions);
     renderLeaderboard(result);
     var solution = el('details', 'solution'), summary = el('summary', '', 'See a route to ' + score.best + ' fish'), steps = el('ol');
-    board.solution.forEach(function (step) { steps.append(el('li', '', step)); });
-    solution.append(summary, steps); result.append(solution);
+    var i = lessonIndex();
+    if (i >= 0) {
+      summary.textContent = 'How to reach ' + score.best + ' fish and why it works';
+      solution.append(summary, el('p', '', board.why));
+      board.line.forEach(function (id) {
+        var stall = board.stalls.find(function (s) { return s.id === id; });
+        steps.append(el('li', '', stall.name + ' · Give ' + costsText(stall) + ' for ' + stall.get.qty + ' ' + stall.get.good + '.'));
+      });
+      solution.append(steps);
+    } else {
+      board.solution.forEach(function (step) { steps.append(el('li', '', step)); });
+      solution.append(summary, steps);
+    }
+    result.append(solution);
+    if (i >= 0 && i + 1 < lessons.length) {
+      var next = lessons[i + 1];
+      result.append(button('Next lesson · ' + next.title, 'btn primary next-lesson', function () {
+        open({ kind: 'practice', id: next.id }, true, true);
+      }));
+    }
     result.append(button('Play this market again', 'btn', reset));
     if (focus) { heading.focus(); announce('Market closed. ' + score.final + ' of ' + score.best + ' fish.'); }
   }
@@ -411,7 +471,11 @@
   $('archive-month').addEventListener('change', archiveDates);
   $('archive').addEventListener('click', showArchive);
   $('today').addEventListener('click', function () { open({ kind: 'daily', id: currentDay }, true, true); });
-  function practice() { open({ kind: 'practice', id: 'mon' }, true, true); }
+  function practice() {
+    open({ kind: 'practice', id: 'mon' }, true, false);
+    $('days').children[0].focus();
+    announce('Monday practice. Choose a weekday or open the practice ladder.');
+  }
   $('practice').addEventListener('click', practice); $('choose-practice').addEventListener('click', practice);
   $('retry').addEventListener('click', async function () {
     var token = loadingToken;
@@ -422,7 +486,7 @@
   window.addEventListener('popstate', function () {
     // The skip link lands here too, by adding #market. That is not a new market, so leave the game as it is.
     if (location.search === shownSearch) return;
-    var choice = C.selection(location.search, C.today());
+    var choice = C.selection(location.search, C.today(), lessons);
     // open() hides the toast and announces the market, so the reason has to come after it.
     if (choice.error) open({ kind: 'daily', id: currentDay }, false, true).then(function () { flash(choice.error); });
     else open(choice, false, true);

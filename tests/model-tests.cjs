@@ -7,6 +7,8 @@ const path = require('path');
 const M = require('../js/model.js');
 const S = require('../js/solver.js');
 const B = require('../js/boards.js');
+const C = require('../js/calendar.js');
+const lessons = require('../js/ladder.js');
 let checks = 0;
 function ok(c, message) { checks++; assert.ok(c, message); }
 function equal(a, b, message) { checks++; assert.deepEqual(a, b, message); }
@@ -162,6 +164,22 @@ function checkPuzzle(p, label) {
 // Practice boards: the solution prose is hand-written, so only the route and best are checked.
 equal(B.boards.map(p => p.id), ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'], 'One practice board per weekday');
 for (const p of B.boards) checkPuzzle(p, 'practice ' + p.id);
+// Ladder boards have their own links and saves. Check the published routes against both searches.
+const lessonIds = new Set(B.boards.map(p => p.id));
+for (const p of lessons) {
+  const label = 'lesson ' + p.id;
+  ok(!lessonIds.has(p.id), label + ': separate progress key');
+  lessonIds.add(p.id);
+  const url = new URL(C.link('https://market.test/?puzzle=2026-10-19', 'practice', p.id));
+  equal(C.selection(url.search, '2026-10-19', lessons), {kind: 'practice', id: p.id}, label + ': share link round trip');
+  const solved = S.solve(checkPuzzle(p, label));
+  ok(p.best > p.start.fish, label + ': rewards trading');
+  ok(!solved.metrics.deadStalls.length, label + ': every stall can trade');
+  ok(p.line.length === solved.line.length, label + ': no shorter winning route');
+  ok(p.title && p.note && p.why, label + ': has a title, prompt and explanation');
+}
+ok(C.selection('?practice=lesson-0', '2026-10-19', lessons).error, 'An unknown lesson is unavailable');
+
 // Practice Monday by hand: only the Fishmonger pays fish (1 wool -> 3). Bread route: 4 fish -> 6 bread ->
 // 2 wool -> 6 fish, +2. Salt route: 3 fish -> 6 salt -> 1 wool -> 3 fish, +0. Best 6 + 2 = 8.
 equal(B.board('mon').best, 8, 'Practice Monday best matches the hand count');

@@ -53,6 +53,15 @@ select { background: var(--surface); border: 1px solid var(--line); border-radiu
 .days button:disabled { background: var(--off); }
 .day-number { font-size: .8rem; }
 .day-status { font-size: .7rem; min-height: 1.1rem; }
+.ladder summary { cursor: pointer; font-weight: 700; }
+.ladder summary span { margin-left: .4rem; font-weight: 400; }
+.lesson-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: 10px; }
+.lesson-list h3 { grid-column: 1 / -1; margin: .5rem 0 0; font: 700 1rem var(--display); }
+.lesson { display: flex; gap: 10px; align-items: center; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; min-height: 48px; padding: 8px 12px; text-align: left; }
+.lesson:hover { background: var(--off); }
+.lesson-number { font-variant-numeric: tabular-nums; font-weight: 700; min-width: 2ch; }
+.lesson-status { margin-left: auto; }
+.lesson[aria-current="true"] { background: var(--gold); color: var(--gold-ink); border-color: var(--gold-ink); }
 .intro { display: flex; flex-direction: column; gap: 8px; }
 .eyebrow { color: var(--muted); font-size: .8rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
 .intro h2 { font-size: 1.6rem; }

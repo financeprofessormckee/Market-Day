@@ -62,8 +62,8 @@ const BOARD = 'https://leaderboard.test';
 
 /* Opens the page at a moment in time. `network(url)` may throw (offline) or return a promise to wait for (slow).
    `board(path)` turns the leaderboard on and gives its replies; nothing leaves this file. */
-async function visit({ at, query = '', storage = true, network = () => {}, board }) {
-  const page = { focused: null, network }, html = read('index.html'), timers = new Map(), saved = new Map();
+async function visit({ at, query = '', storage = true, saved = new Map(), network = () => {}, board }) {
+  const page = { focused: null, network }, html = read('index.html'), timers = new Map();
   let now = Date.parse(at), timerId = 0;
   // A browser drops focus to <body> when the focused element is removed, hidden or disabled.
   page.blur = node => { if (page.focused && page.focused.path.includes(node)) page.focused = null; };
@@ -312,6 +312,42 @@ function slow(pattern) { let arrive; const wait = new Promise(r => { arrive = r;
   ok(page.focused === post && !post.getAttribute('aria-disabled'), 'After a failed post, focus is still on the button, ready to try again');
   form.fire('submit'); await page.wait(100); answer(reply(true, standings)); await page.wait(100);
   equal([posts, form.isConnected, page.at()], [2, false, 'leaderboard-heading'], 'After posting, focus moves to the Leaderboard heading');
+
+  /* ---------- Practice ladder ---------- */
+  page = await visit({ at: noon, query: '?practice=mon', network: offline(/manifest/),
+    board: () => { throw new Error('Practice must not contact the leaderboard'); } });
+  ok(page.$('ladder').shown && page.day(0).getAttribute('aria-current'), 'Weekday practice still opens first');
+  await page.press(page.$('lesson-1'));
+  equal([page.market(), page.at()], ['Lesson 1 · Fresh Bread', 'puzzle-heading'], 'Opening a lesson focuses its heading');
+  ok(!page.$('result').shown && page.$('lesson-1').getAttribute('aria-current'), 'The route stays hidden while playing');
+  await page.press(page.$('stall-baker'));
+  await page.press(page.day(0));
+  equal(page.trades(), '0', 'Monday has a separate trade log');
+  await page.back();
+  equal(page.trades(), '1', 'Back restores the lesson');
+  await page.press(page.$('stall-cook'));
+  await page.press(page.$('close'));
+  equal(page.at(), 'result-heading', 'Closing moves to the result');
+  ok(page.$('share-text').textContent.includes('?practice=lesson-1'), 'Share link goes to the same lesson');
+  ok(page.$('result').querySelector('.solution').textContent.includes('why it works'), 'Explanation is available after closing');
+  ok(page.$('lesson-1').getAttribute('aria-label').includes('perfect'), 'Perfect result is announced in the picker');
+  await page.press(page.$('result').querySelector('.next-lesson'));
+  equal([page.market(), page.at(), page.trades()], ['Lesson 2 · Salt Again', 'puzzle-heading', '0'], 'Next lesson starts fresh');
+  await page.back();
+  ok(page.$('result').shown, 'Back restores the closed lesson');
+  await page.press(page.$('today'));
+  ok(!page.$('ladder').shown, 'Daily markets stay separate');
+
+  const shared = new Map();
+  page = await visit({ at: noon, saved: shared });
+  await page.press(page.$('practice'));
+  ok(page.focused === page.day(0), 'Practice starts keyboard navigation at the weekday choices');
+  await page.press(page.$('lesson-1'));
+  const other = await visit({ at: noon, saved: shared, query: '?practice=lesson-2' });
+  await page.press(page.$('close'));
+  await other.press(other.stall(true));
+  page = await visit({ at: noon, saved: shared, query: '?practice=lesson-2' });
+  ok(page.$('lesson-1').getAttribute('aria-label').includes('completed'), 'Trading in another tab keeps previous lesson results');
 
   /* ---------- Already right before these fixes: keep it that way ---------- */
 

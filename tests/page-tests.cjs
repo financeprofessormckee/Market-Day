@@ -343,11 +343,21 @@ function slow(pattern) { let arrive; const wait = new Promise(r => { arrive = r;
   await page.press(page.$('practice'));
   ok(page.focused === page.day(0), 'Practice starts keyboard navigation at the weekday choices');
   await page.press(page.$('lesson-1'));
+  const stale = await visit({ at: noon, saved: shared, query: '?practice=lesson-1' });
+  const direct = await visit({ at: noon, saved: shared, query: '?practice=lesson-1' });
   const other = await visit({ at: noon, saved: shared, query: '?practice=lesson-2' });
   await page.press(page.$('close'));
   await other.press(other.stall(true));
   page = await visit({ at: noon, saved: shared, query: '?practice=lesson-2' });
   ok(page.$('lesson-1').getAttribute('aria-label').includes('completed'), 'Trading in another tab keeps previous lesson results');
+
+  await stale.press(stale.stall(true));
+  page = await visit({ at: noon, saved: shared, query: '?practice=lesson-1' });
+  ok(page.$('lesson-1').getAttribute('aria-label').includes('completed'), 'A trade in a stale tab keeps the same lesson completed');
+  await page.press(page.$('close'));
+  ok(page.$('result').textContent.includes('Your first result: 3 fish.'), 'The first score survives a different trade and reload');
+  await direct.press(direct.$('close'));
+  ok(direct.$('result').textContent.includes('This attempt is a replay'), 'Closing directly in another tab also counts as a replay');
 
   /* ---------- Already right before these fixes: keep it that way ---------- */
 

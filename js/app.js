@@ -72,8 +72,20 @@
 
   function storageKey() { return 'market-day:attempt:' + selected.kind + ':' + selected.id + ':' + (board.version || 'practice-v1'); }
   function progressKey(kind, id) { return kind + ':' + id; }
+  function keepFirstResult() {
+    // The same lesson can be open in two tabs. A later trade or close is a replay.
+    if (lessonIndex() < 0 || attempt.first) return;
+    var saved;
+    try { saved = S.restore(board, parse(read(storageKey()))); }
+    catch (e) { return; } // Ignore an invalid save just as when opening a lesson.
+    if (saved.first) {
+      attempt = Object.assign({}, attempt, { first: saved.first, replay: true });
+      renderIntro();
+    }
+  }
   function save() {
     if (!board || !attempt) return;
+    keepFirstResult();
     write(storageKey(), JSON.stringify(S.pack(board, attempt)));
     // A second tab may have finished another lesson since this page opened.
     progress = readProgress();
@@ -446,6 +458,7 @@
   $('reset').addEventListener('click', reset);
   $('close').addEventListener('click', function () {
     if (!attempt || attempt.closed) return;
+    keepFirstResult();
     attempt = S.close(board, attempt); save(); render(); renderResult(true);
   });
   $('dismiss-welcome').addEventListener('click', function () { write('market-day:welcome', 'seen'); $('welcome').hidden = true; $('puzzle-heading').focus(); });

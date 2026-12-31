@@ -19,6 +19,7 @@
   <link rel="stylesheet" href="styles.css">
   <script src="js/model.js" defer></script>
   <script src="js/boards.js" defer></script>
+  <script src="js/ladder.js" defer></script>
   <script src="js/calendar.js" defer></script>
   <script src="js/session.js" defer></script>
   <script src="js/leaderboard.js" defer></script>
@@ -43,6 +44,11 @@
       <button type="button" id="practice" aria-pressed="false">Practice</button>
     </nav>
     <div class="days" id="days" role="group" aria-label="Puzzle days"></div>
+    <details class="ladder panel" id="ladder" hidden>
+      <summary>Practice ladder <span class="muted" id="ladder-count"></span></summary>
+      <p>Try a lesson or work through them in order. Close each market to see how the trades fit together.</p>
+      <div class="lesson-list" id="lesson-list"></div>
+    </details>
     <section class="archive-picker panel" id="archive-picker" aria-labelledby="archive-heading" hidden>
       <h2 id="archive-heading">Earlier markets</h2>
       <label for="archive-month">Month</label>

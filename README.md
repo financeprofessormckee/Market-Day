@@ -29,6 +29,11 @@ possible haul, with a walkthrough of the best route if you want it. Seven
 **practice markets**, one per weekday, are always open, and **Archive** has
 every earlier day.
 
+In **Practice**, open the **Practice ladder** below the weekdays. Each short
+market teaches one idea. Pick any lesson or start with Fresh Bread. Close the
+market to unlock an explanation and a route, then try the next lesson. Each
+lesson keeps its own progress in your browser.
+
 ## Share your result
 
 When you close a market, **Copy result + link** gives you something like:
@@ -61,8 +66,8 @@ node tests/model-tests.cjs
 node tests/page-tests.cjs
 ```
 
-The first checks the trade rules, the solver, the schedule, and every puzzle in `data/` and
-`js/boards.js`: the stored best, route and walkthrough. It prints puzzle ids and fish counts,
+The first checks the trade rules, the solver, the schedule, and every puzzle in `data/`,
+`js/boards.js` and `js/ladder.js`: the stored best, route and walkthrough. It prints puzzle ids and fish counts,
 never a route. The second runs the page in a small stand-in browser and checks where keyboard
 focus goes and what screen readers are told. Both need only Node.
 

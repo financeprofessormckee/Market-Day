@@ -33,7 +33,7 @@
     url.searchParams.set(kind === 'practice' ? 'practice' : 'puzzle', id);
     return url.href;
   }
-  function selection(search, current) {
+  function selection(search, current, lessons) {
     var p = new URLSearchParams(search);
     if (p.has('puzzle')) {
       var date = p.get('puzzle');
@@ -43,7 +43,8 @@
     }
     if (p.has('practice')) {
       var id = p.get('practice');
-      return days.indexOf(id) >= 0 ? { kind: 'practice', id: id } : { error: 'That practice market does not exist.' };
+      var lesson = lessons && lessons.some(function (b) { return b.id === id; });
+      return days.indexOf(id) >= 0 || lesson ? { kind: 'practice', id: id } : { error: 'That practice market does not exist.' };
     }
     return { kind: 'daily', id: current };
   }
